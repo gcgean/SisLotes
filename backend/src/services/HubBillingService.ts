@@ -630,10 +630,14 @@ export class HubBillingService {
       throw new Error("Credenciais admin do Hub Billing não configuradas");
     }
 
+    const apiKey = getApiKey();
     const response = await fetch(`${base}/auth/login`, {
       method: "POST",
+      // A chave de integração vale como segundo fator no Hub e dispensa o
+      // código por e-mail do login de admin (16/11/2026).
       headers: {
         "Content-Type": "application/json",
+        ...(apiKey ? { "X-API-Key": apiKey } : {}),
       },
       body: JSON.stringify({ email, password }),
     });
