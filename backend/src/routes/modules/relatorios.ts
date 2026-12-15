@@ -3,6 +3,7 @@ import { z } from "zod";
 import { AppDataSource } from "../../db/data-source";
 import { AuthRequest, requireAuth, requireFeature } from "../../middleware/auth";
 import { saldoAtualGeralEmpresa } from "./contas";
+import { Empresa } from "../../entities/Empresa";
 import { fluxoFinanceiroMensal, resumoFinanceiroMesAtual } from "../../services/FinanceiroService";
 
 export const relatoriosRouter = Router();
@@ -52,6 +53,13 @@ const jurosRecebidosQuerySchema = z.object({
 
 const agingQuerySchema = z.object({
   data_referencia: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Data de referência inválida").optional(),
+});
+
+const dividasPorLoteQuerySchema = z.object({
+  // Aceita id_lote repetido na query (?id_lote=1&id_lote=2) ou um so.
+  id_lote: z.union([z.string(), z.array(z.string())]).optional(),
+  id_loteamento: z.string().regex(/^\d+$/).transform((v) => parseInt(v, 10)).optional(),
+  somente_atrasadas: z.enum(["true", "false"]).optional(),
 });
 
 const posicaoClienteQuerySchema = z.object({
@@ -1036,6 +1044,150 @@ relatoriosRouter.get(
     });
 
     return res.json(resultado);
+  },
+);
+
+// --- GET /dividas-por-lote ---------------------------------------------------
+// Divida em aberto agrupada por lote, com o valor original e o valor corrigido
+// pelos encargos que o sistema realmente cobra: multa unica + juros ao dia
+// sobre os dias de atraso, descontada a carencia.
+//
+// Espelha o calculo de routes/modules/pagamentos.ts e de src/lib/encargos.ts no
+// frontend. Mudou a regra la, mude aqui.
+relatoriosRouter.get(
+  "/dividas-por-lote",
+  requireAuth,
+  async (req: AuthRequest, res: Response) => {
+    const parseResult = dividasPorLoteQuerySchema.safeParse(req.query);
+    if (!parseResult.success) {
+      return res.status(400).json({ error: "Parametros invalidos", issues: parseResult.error.issues });
+    }
+
+    const idEmpresa = req.user?.id_empresa;
+    if (!idEmpresa) return res.status(400).json({ error: "Empresa nao definida para o usuario" });
+
+    const { id_lote, id_loteamento, somente_atrasadas } = parseResult.data;
+    const idsLote = (Array.isArray(id_lote) ? id_lote : id_lote ? [id_lote] : [])
+      .map((v) => parseInt(v, 10))
+      .filter((n) => Number.isInteger(n) && n > 0);
+
+    const empresa = await AppDataSource.getRepository(Empresa).findOne({ where: { id_empresa: idEmpresa } });
+    const multaPerc = Number(empresa?.multa_percentual ?? 2) / 100;
+    const carenciaDias = empresa?.carencia_dias ?? 0;
+    const jurosTipo = empresa?.juros_tipo === "valor" ? "valor" : "percentual";
+    const jurosPercDia = Number(empresa?.juros_percentual_dia ?? 0.2) / 100;
+    const jurosValorDia = Number(empresa?.juros_valor_dia ?? 0);
+
+    const params: unknown[] = [idEmpresa];
+    const condicoes = ["l.id_empresa = $1", "p.situacao = 'aberto'", "v.status <> 'cancelada'"];
+    if (idsLote.length > 0) {
+      params.push(idsLote);
+      condicoes.push(`l.id_lote = ANY($${params.length}::int[])`);
+    }
+    if (typeof id_loteamento === "number") {
+      params.push(id_loteamento);
+      condicoes.push(`lo.id_loteamento = $${params.length}`);
+    }
+    if (somente_atrasadas === "true") {
+      condicoes.push("p.vencimento < CURRENT_DATE");
+    }
+
+    const linhas = await AppDataSource.query(
+      `
+      SELECT
+        l.id_lote,
+        l.quadra,
+        l.lote,
+        lo.nome AS loteamento,
+        c.nome AS cliente,
+        p.valor,
+        GREATEST(0, (CURRENT_DATE - p.vencimento)) AS dias_atraso
+      FROM lotes l
+      JOIN loteamentos lo ON lo.id_loteamento = l.id_loteamento
+      JOIN vendas v ON v.id_lote = l.id_lote
+      JOIN clientes c ON c.id_cliente = v.id_cliente
+      JOIN pagamentos p ON p.id_venda = v.id_venda
+      WHERE ${condicoes.join(" AND ")}
+      ORDER BY lo.nome ASC, l.quadra ASC, l.lote ASC
+      `,
+      params
+    );
+
+    type Linha = {
+      id_lote: number; quadra: string; lote: string; loteamento: string;
+      cliente: string; valor: string | number; dias_atraso: string | number;
+    };
+
+    const porLote = new Map<number, {
+      id_lote: number; quadra: string; lote: string; loteamento: string; cliente: string;
+      parcelas: number; parcelasAtrasadas: number;
+      valorOriginal: number; multa: number; juros: number;
+    }>();
+
+    for (const r of linhas as Linha[]) {
+      const dias = Math.max(0, Number(r.dias_atraso ?? 0) - carenciaDias);
+      const valor = Number(r.valor ?? 0);
+      const multa = dias > 0 ? valor * multaPerc : 0;
+      const juros = dias > 0
+        ? (jurosTipo === "valor" ? jurosValorDia * dias : valor * jurosPercDia * dias)
+        : 0;
+
+      const atual = porLote.get(r.id_lote) ?? {
+        id_lote: r.id_lote, quadra: r.quadra, lote: r.lote,
+        loteamento: r.loteamento, cliente: r.cliente,
+        parcelas: 0, parcelasAtrasadas: 0, valorOriginal: 0, multa: 0, juros: 0,
+      };
+      atual.parcelas += 1;
+      if (dias > 0) atual.parcelasAtrasadas += 1;
+      atual.valorOriginal += valor;
+      atual.multa += multa;
+      atual.juros += juros;
+      porLote.set(r.id_lote, atual);
+    }
+
+    const cent = (v: number) => Number(v.toFixed(2));
+    const itens = Array.from(porLote.values()).map((l) => {
+      const multa = cent(l.multa);
+      const juros = cent(l.juros);
+      const valorOriginal = cent(l.valorOriginal);
+      return {
+        id_lote: l.id_lote,
+        loteamento: l.loteamento,
+        cliente: l.cliente,
+        loteLabel: `Q.${l.quadra} - L.${l.lote}`,
+        parcelas: l.parcelas,
+        parcelasAtrasadas: l.parcelasAtrasadas,
+        valorOriginal,
+        multa,
+        juros,
+        encargos: cent(multa + juros),
+        valorCorrigido: cent(valorOriginal + multa + juros),
+      };
+    });
+
+    const totais = itens.reduce(
+      (a, i) => ({
+        valorOriginal: cent(a.valorOriginal + i.valorOriginal),
+        multa: cent(a.multa + i.multa),
+        juros: cent(a.juros + i.juros),
+        encargos: cent(a.encargos + i.encargos),
+        valorCorrigido: cent(a.valorCorrigido + i.valorCorrigido),
+        parcelas: a.parcelas + i.parcelas,
+      }),
+      { valorOriginal: 0, multa: 0, juros: 0, encargos: 0, valorCorrigido: 0, parcelas: 0 }
+    );
+
+    return res.json({
+      itens,
+      totais: { ...totais, qtdLotes: itens.length },
+      config: {
+        multa_percentual: Number(empresa?.multa_percentual ?? 2),
+        juros_tipo: jurosTipo,
+        juros_percentual_dia: Number(empresa?.juros_percentual_dia ?? 0.2),
+        juros_valor_dia: jurosValorDia,
+        carencia_dias: carenciaDias,
+      },
+    });
   },
 );
 

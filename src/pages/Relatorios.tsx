@@ -108,6 +108,12 @@ const reportTypes = [
     icon: Users,
   },
   {
+    id: "dividas-lote",
+    title: "Dívidas por Lote",
+    description: "Dívida em aberto por lote, no valor original e corrigido pelos encargos",
+    icon: AlertTriangle,
+  },
+  {
     id: "posicao-cliente",
     title: "Posição por Cliente",
     description: "Todo mundo que comprou no período: total contratado e quanto já pagou",
@@ -185,6 +191,53 @@ interface TituloEmAtraso {
   multa: number;
   juros: number;
   total: number;
+}
+
+interface DividaPorLoteItem {
+  id_lote: number;
+  loteamento: string;
+  cliente: string;
+  loteLabel: string;
+  parcelas: number;
+  parcelasAtrasadas: number;
+  valorOriginal: number;
+  multa: number;
+  juros: number;
+  encargos: number;
+  valorCorrigido: number;
+}
+
+interface DividasPorLoteResposta {
+  itens: DividaPorLoteItem[];
+  totais: {
+    valorOriginal: number;
+    multa: number;
+    juros: number;
+    encargos: number;
+    valorCorrigido: number;
+    parcelas: number;
+    qtdLotes: number;
+  };
+  config: {
+    multa_percentual: number;
+    juros_tipo: string;
+    juros_percentual_dia: number;
+    juros_valor_dia: number;
+    carencia_dias: number;
+  };
+}
+
+const DIVIDAS_LOTE_VAZIO: DividasPorLoteResposta = {
+  itens: [],
+  totais: { valorOriginal: 0, multa: 0, juros: 0, encargos: 0, valorCorrigido: 0, parcelas: 0, qtdLotes: 0 },
+  config: { multa_percentual: 0, juros_tipo: "percentual", juros_percentual_dia: 0, juros_valor_dia: 0, carencia_dias: 0 },
+};
+
+interface LoteOpcao {
+  id_lote: number;
+  quadra: string;
+  lote: string;
+  loteamento?: string | null;
 }
 
 interface PosicaoClienteItem {
@@ -388,6 +441,12 @@ const Relatorios = () => {
   const [hasSearchedDespesasCategoria, setHasSearchedDespesasCategoria] = useState(() => selectedReport === "despesas-categoria");
   const [hasSearchedDreMensal, setHasSearchedDreMensal] = useState(() => selectedReport === "dre-mensal");
   const [hasSearchedPosicaoCliente, setHasSearchedPosicaoCliente] = useState(() => selectedReport === "posicao-cliente");
+  const [hasSearchedDividasLote, setHasSearchedDividasLote] = useState(() => selectedReport === "dividas-lote");
+  // Lotes marcados no filtro; vazio = todos.
+  const [lotesSelecionadosInput, setLotesSelecionadosInput] = useState<number[]>([]);
+  const [lotesSelecionados, setLotesSelecionados] = useState<number[]>([]);
+  const [soAtrasadasLoteInput, setSoAtrasadasLoteInput] = useState(false);
+  const [soAtrasadasLote, setSoAtrasadasLote] = useState(false);
 
   const [apenasAtrasoInput, setApenasAtrasoInput] = useState(false);
   const [apenasAtraso, setApenasAtraso] = useState(false);
@@ -408,6 +467,7 @@ const Relatorios = () => {
     else if (selectedReport === "despesas-categoria") setHasSearchedDespesasCategoria(true);
     else if (selectedReport === "dre-mensal") setHasSearchedDreMensal(true);
     else if (selectedReport === "posicao-cliente") setHasSearchedPosicaoCliente(true);
+    else if (selectedReport === "dividas-lote") setHasSearchedDividasLote(true);
   }, [selectedReport]);
 
   const [pageEntradas, setPageEntradas] = useState(1);
@@ -524,6 +584,35 @@ const Relatorios = () => {
     },
     enabled: selectedReport === "atraso" && hasSearchedAtraso,
   });
+
+  const { data: lotesDisponiveis = [] } = useQuery<LoteOpcao[]>({
+    queryKey: ["relatorios", "lotes-opcoes"],
+    enabled: selectedReport === "dividas-lote",
+    queryFn: async () => {
+      const r = await fetch("/api/lotes?limit=2000", { headers: { ...getAuthHeaders() } });
+      if (!r.ok) return [];
+      const data = await r.json();
+      return Array.isArray(data) ? data : (data?.data ?? []);
+    },
+  });
+
+  const { data: dividasLoteData = DIVIDAS_LOTE_VAZIO, isLoading: loadingDividasLote } =
+    useQuery<DividasPorLoteResposta>({
+      queryKey: ["relatorios", "dividas-por-lote", lotesSelecionados, loteamentoId, soAtrasadasLote],
+      queryFn: async () => {
+        const params = new URLSearchParams();
+        lotesSelecionados.forEach((id) => params.append("id_lote", String(id)));
+        if (loteamentoId !== "all") params.set("id_loteamento", loteamentoId);
+        if (soAtrasadasLote) params.set("somente_atrasadas", "true");
+
+        const response = await fetch(`/api/relatorios/dividas-por-lote?${params.toString()}`, {
+          headers: { ...getAuthHeaders() },
+        });
+        if (!response.ok) throw new Error("Erro ao carregar dividas por lote");
+        return response.json();
+      },
+      enabled: selectedReport === "dividas-lote" && hasSearchedDividasLote,
+    });
 
   const { data: posicaoClienteData = POSICAO_CLIENTE_VAZIO, isLoading: loadingPosicaoCliente } =
     useQuery<PosicaoClienteResposta>({
@@ -848,7 +937,11 @@ const Relatorios = () => {
     (selectedReport === "posicao-cliente" &&
       hasSearchedPosicaoCliente &&
       !loadingPosicaoCliente &&
-      posicaoClienteItens.length > 0);
+      posicaoClienteItens.length > 0) ||
+    (selectedReport === "dividas-lote" &&
+      hasSearchedDividasLote &&
+      !loadingDividasLote &&
+      dividasLoteData.itens.length > 0);
 
   const handlePrint = () => {
     if (!canExportPdf) return;
@@ -1037,7 +1130,155 @@ const Relatorios = () => {
                     />
                   </>
                 )}
-                {selectedReport === "posicao-cliente" && (
+                {selectedReport === "dividas-lote" && (
+                  <>
+                    <Select
+                      value={lotesSelecionadosInput.length === 1 ? String(lotesSelecionadosInput[0]) : "all"}
+                      onValueChange={(v) =>
+                        setLotesSelecionadosInput(v === "all" ? [] : [Number(v)])
+                      }
+                    >
+                      <SelectTrigger className="w-full sm:w-[220px]">
+                        <SelectValue placeholder="Todos os lotes" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Todos os lotes</SelectItem>
+                        {lotesDisponiveis.map((l) => (
+                          <SelectItem key={l.id_lote} value={String(l.id_lote)}>
+                            Q.{l.quadra} - L.{l.lote}
+                            {l.loteamento ? ` · ${l.loteamento}` : ""}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Button
+                      type="button"
+                      variant={soAtrasadasLoteInput ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setSoAtrasadasLoteInput((v) => !v)}
+                    >
+                      Somente atrasadas
+                    </Button>
+                  </>
+                )}
+                {selectedReport === "dividas-lote" && (
+              <div className="glass-card rounded-lg overflow-hidden">
+                <div className="p-5 border-b border-border">
+                  <h2 className="font-semibold">Dívidas por Lote</h2>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Parcelas em aberto agrupadas por lote. O valor corrigido aplica os encargos
+                    configurados: multa de {dividasLoteData.config.multa_percentual}% e juros de{" "}
+                    {dividasLoteData.config.juros_tipo === "valor"
+                      ? `${formatCurrency(dividasLoteData.config.juros_valor_dia)} ao dia`
+                      : `${dividasLoteData.config.juros_percentual_dia}% ao dia`}
+                    {dividasLoteData.config.carencia_dias > 0
+                      ? `, após ${dividasLoteData.config.carencia_dias} dia(s) de carência`
+                      : ""}
+                    .
+                  </p>
+                </div>
+
+                {!loadingDividasLote && dividasLoteData.itens.length > 0 && (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-border border-b border-border">
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Lotes</div>
+                      <div className="text-lg font-bold mt-0.5">{dividasLoteData.totais.qtdLotes}</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {dividasLoteData.totais.parcelas} parcela(s) em aberto
+                      </div>
+                    </div>
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Dívida (valor original)</div>
+                      <div className="text-lg font-bold mt-0.5">
+                        {formatCurrency(dividasLoteData.totais.valorOriginal)}
+                      </div>
+                    </div>
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Encargos</div>
+                      <div className="text-lg font-bold mt-0.5 text-destructive">
+                        {formatCurrency(dividasLoteData.totais.encargos)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        multa {formatCurrency(dividasLoteData.totais.multa)} · juros{" "}
+                        {formatCurrency(dividasLoteData.totais.juros)}
+                      </div>
+                    </div>
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Dívida corrigida</div>
+                      <div className="text-lg font-bold mt-0.5 text-warning">
+                        {formatCurrency(dividasLoteData.totais.valorCorrigido)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {loadingDividasLote ? (
+                  <div className="p-5 text-sm text-muted-foreground">Carregando dados...</div>
+                ) : dividasLoteData.itens.length === 0 ? (
+                  <div className="p-5 text-sm text-muted-foreground">
+                    Nenhum lote com dívida em aberto para o filtro escolhido.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-border bg-muted/50">
+                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Loteamento</th>
+                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Lote</th>
+                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Cliente</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Parcelas</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Valor original</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Encargos</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Valor corrigido</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {dividasLoteData.itens.map((row) => (
+                          <tr key={row.id_lote} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-5 py-3 text-muted-foreground">{row.loteamento}</td>
+                            <td className="px-5 py-3 font-medium">{row.loteLabel}</td>
+                            <td className="px-5 py-3">{row.cliente}</td>
+                            <td className="px-5 py-3 text-right text-muted-foreground">
+                              {row.parcelasAtrasadas > 0 ? (
+                                <span className="text-destructive font-medium">
+                                  {row.parcelasAtrasadas}
+                                </span>
+                              ) : (
+                                0
+                              )}
+                              /{row.parcelas}
+                            </td>
+                            <td className="px-5 py-3 text-right">{formatCurrency(row.valorOriginal)}</td>
+                            <td className="px-5 py-3 text-right text-destructive">
+                              {formatCurrency(row.encargos)}
+                            </td>
+                            <td className="px-5 py-3 text-right font-bold text-warning">
+                              {formatCurrency(row.valorCorrigido)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t-2 border-border bg-muted/50 font-bold">
+                          <td className="px-5 py-3" colSpan={4}>Total geral</td>
+                          <td className="px-5 py-3 text-right">
+                            {formatCurrency(dividasLoteData.totais.valorOriginal)}
+                          </td>
+                          <td className="px-5 py-3 text-right text-destructive">
+                            {formatCurrency(dividasLoteData.totais.encargos)}
+                          </td>
+                          <td className="px-5 py-3 text-right text-warning">
+                            {formatCurrency(dividasLoteData.totais.valorCorrigido)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {selectedReport === "posicao-cliente" && (
                   <>
                     <Input
                       className="w-full sm:w-[200px]"
@@ -1127,6 +1368,11 @@ const Relatorios = () => {
                     if (selectedReport === "dre-mensal") {
                       setHasSearchedDreMensal(true);
                     }
+                    if (selectedReport === "dividas-lote") {
+                      setLotesSelecionados(lotesSelecionadosInput);
+                      setSoAtrasadasLote(soAtrasadasLoteInput);
+                      setHasSearchedDividasLote(true);
+                    }
                     if (selectedReport === "posicao-cliente") {
                       setSituacaoPosicao(situacaoPosicaoInput);
                       setHasSearchedPosicaoCliente(true);
@@ -1153,7 +1399,8 @@ const Relatorios = () => {
                       selectedReport === "fluxo-caixa" && fluxoCaixaData.length > 0 ||
                       selectedReport === "despesas-categoria" && despesasCategoriaData.length > 0 ||
                       selectedReport === "dre-mensal" && dreMensalData.length > 0 ||
-                      selectedReport === "posicao-cliente" && posicaoClienteItens.length > 0
+                      selectedReport === "posicao-cliente" && posicaoClienteItens.length > 0 ||
+                      selectedReport === "dividas-lote" && dividasLoteData.itens.length > 0
                     )
                   }
                   onClick={() => {
@@ -1178,6 +1425,21 @@ const Relatorios = () => {
                           nov: r.nov,
                           dez: r.dez,
                           total: r.total,
+                        })),
+                      );
+                    } else if (selectedReport === "dividas-lote") {
+                      filename = "dividas-por-lote.csv";
+                      rows.push(
+                        ...dividasLoteData.itens.map((r) => ({
+                          loteamento: r.loteamento,
+                          lote: r.loteLabel,
+                          cliente: r.cliente,
+                          parcelasEmAberto: r.parcelas,
+                          parcelasAtrasadas: r.parcelasAtrasadas,
+                          valorOriginal: r.valorOriginal,
+                          multa: r.multa,
+                          juros: r.juros,
+                          valorCorrigido: r.valorCorrigido,
                         })),
                       );
                     } else if (selectedReport === "posicao-cliente") {
