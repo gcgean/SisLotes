@@ -306,8 +306,14 @@ const Login = () => {
         <div className="border-t border-border pt-4 text-center">
           <p className="text-xs text-muted-foreground mb-2">Novo cliente?</p>
           <Link to="/primeiro-acesso">
-            <Button variant="outline" className="w-full gap-2" size="sm">
-              <Building2 className="h-4 w-4" />
+            {/* O Button vem com whitespace-nowrap: sem liberar a quebra, este
+                rótulo estourava a borda em telas de 375px. */}
+            <Button
+              variant="outline"
+              className="w-full gap-2 h-auto min-h-9 py-2 whitespace-normal text-center"
+              size="sm"
+            >
+              <Building2 className="h-4 w-4 shrink-0" />
               Primeiro Acesso — Cadastrar minha empresa
             </Button>
           </Link>
