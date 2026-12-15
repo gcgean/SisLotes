@@ -493,7 +493,7 @@ const Relatorios = () => {
     setPagePosicaoCliente(1);
   }, [ano, loteamentoId, dataIni, dataFim, diasAtraso, cliente, situacaoPosicao, selectedReport]);
 
-  const { data: loteamentosData = [] } = useQuery<Loteamento[]>({
+  const { data: loteamentosData = [], isLoading: carregandoLoteamentos } = useQuery<Loteamento[]>({
     queryKey: ["loteamentos"],
     queryFn: async () => {
       const response = await fetch("/api/loteamentos", {
@@ -516,7 +516,8 @@ const Relatorios = () => {
       selectedReport === "resultado-loteamento" ||
       selectedReport === "contas-pagar" ||
       selectedReport === "despesas-categoria" ||
-      selectedReport === "dre-mensal",
+      selectedReport === "dre-mensal" ||
+      selectedReport === "dividas-lote",
   });
 
   const { data: contasData = [] } = useQuery<ContaRelatorio[]>({
@@ -590,7 +591,7 @@ const Relatorios = () => {
     enabled: selectedReport === "atraso" && hasSearchedAtraso,
   });
 
-  const { data: lotesDisponiveis = [] } = useQuery<LoteOpcao[]>({
+  const { data: lotesDisponiveis = [], isLoading: carregandoLotes } = useQuery<LoteOpcao[]>({
     queryKey: ["relatorios", "lotes-opcoes"],
     enabled: selectedReport === "dividas-lote",
     queryFn: async () => {
@@ -1159,6 +1160,7 @@ const Relatorios = () => {
                   <>
                     <LoteamentoMultiCombobox
                       loteamentos={loteamentosData}
+                      isLoading={carregandoLoteamentos}
                       value={loteamentosSelecionadosInput}
                       onValueChange={(ids) => {
                         setLoteamentosSelecionadosInput(ids);
@@ -1177,6 +1179,7 @@ const Relatorios = () => {
                     />
                     <LoteMultiCombobox
                       lotes={lotesFiltradosPorLoteamento}
+                      isLoading={carregandoLotes}
                       value={lotesSelecionadosInput}
                       onValueChange={setLotesSelecionadosInput}
                       className="w-full sm:w-[220px]"
