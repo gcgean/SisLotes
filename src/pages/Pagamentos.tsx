@@ -698,25 +698,6 @@ const Pagamentos = () => {
     return distribuirAbatimento(base, pedido);
   }
 
-  /** Resume intervalo + abrangência numa frase, para a linha recolhida. */
-  const descricaoAlcanceReajuste = (() => {
-    const intervalo =
-      reajusteIntervalTipo === "data"
-        ? `vencimento ${reajusteDataDe || "início"}${reajusteDataAte ? ` a ${reajusteDataAte}` : " em diante"}`
-        : reajusteDe === 1 && reajusteAte >= 9999
-          ? `todas as ${parcelasNoReajusteRange.length} parcelas em aberto`
-          : reajusteAte >= 9999
-            ? `da parcela ${reajusteDe} em diante`
-            : `parcelas ${reajusteDe} a ${reajusteAte}`;
-    const quem =
-      reajusteEscopo === "cliente"
-        ? "deste cliente"
-        : reajusteEscopo === "loteamento"
-          ? "deste loteamento"
-          : "de todos os clientes";
-    return `${intervalo} · ${quem}`;
-  })();
-
   const estornoMutation = useMutation({
     mutationFn: async (id_pagamento: number) => {
       const res = await fetch(`/api/pagamentos/${id_pagamento}/estornar`, {
@@ -921,6 +902,28 @@ const Pagamentos = () => {
   const totalPago = pagamentosPagosFiltered.reduce((s, p) => s + (p.valor_pago ?? p.valor), 0);
 
   const parcSelecionadas = pagamentosAbertosFiltered.filter((p) => selecionados.has(p.id));
+
+  // Fica DEPOIS de parcelasNoReajusteRange de propósito: é uma IIFE, roda
+  // durante o render e lê aquela const. Declarada antes, dava
+  // "Cannot access before initialization" e a tela inteira ficava em branco.
+  /** Resume intervalo + abrangência numa frase, para a linha recolhida. */
+  const descricaoAlcanceReajuste = (() => {
+    const intervalo =
+      reajusteIntervalTipo === "data"
+        ? `vencimento ${reajusteDataDe || "início"}${reajusteDataAte ? ` a ${reajusteDataAte}` : " em diante"}`
+        : reajusteDe === 1 && reajusteAte >= 9999
+          ? `todas as ${parcelasNoReajusteRange.length} parcelas em aberto`
+          : reajusteAte >= 9999
+            ? `da parcela ${reajusteDe} em diante`
+            : `parcelas ${reajusteDe} a ${reajusteAte}`;
+    const quem =
+      reajusteEscopo === "cliente"
+        ? "deste cliente"
+        : reajusteEscopo === "loteamento"
+          ? "deste loteamento"
+          : "de todos os clientes";
+    return `${intervalo} · ${quem}`;
+  })();
   const totalSelecionado = parcSelecionadas.reduce((s, p) => {
     const dias = getDiasAtraso(p.vencimento);
     const { total } = calcularEncargos(p.valor, dias, encargosConfig);
