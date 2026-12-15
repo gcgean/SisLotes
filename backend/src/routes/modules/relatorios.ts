@@ -58,7 +58,8 @@ const agingQuerySchema = z.object({
 const dividasPorLoteQuerySchema = z.object({
   // Aceita id_lote repetido na query (?id_lote=1&id_lote=2) ou um so.
   id_lote: z.union([z.string(), z.array(z.string())]).optional(),
-  id_loteamento: z.string().regex(/^\d+$/).transform((v) => parseInt(v, 10)).optional(),
+  // Tambem aceita repetido: ?id_loteamento=1&id_loteamento=2
+  id_loteamento: z.union([z.string(), z.array(z.string())]).optional(),
   somente_atrasadas: z.enum(["true", "false"]).optional(),
 });
 
@@ -1067,9 +1068,13 @@ relatoriosRouter.get(
     if (!idEmpresa) return res.status(400).json({ error: "Empresa nao definida para o usuario" });
 
     const { id_lote, id_loteamento, somente_atrasadas } = parseResult.data;
-    const idsLote = (Array.isArray(id_lote) ? id_lote : id_lote ? [id_lote] : [])
-      .map((v) => parseInt(v, 10))
-      .filter((n) => Number.isInteger(n) && n > 0);
+    const paraIds = (v: string | string[] | undefined) =>
+      (Array.isArray(v) ? v : v ? [v] : [])
+        .map((x) => parseInt(x, 10))
+        .filter((n) => Number.isInteger(n) && n > 0);
+
+    const idsLote = paraIds(id_lote);
+    const idsLoteamento = paraIds(id_loteamento);
 
     const empresa = await AppDataSource.getRepository(Empresa).findOne({ where: { id_empresa: idEmpresa } });
     const multaPerc = Number(empresa?.multa_percentual ?? 2) / 100;
@@ -1084,9 +1089,9 @@ relatoriosRouter.get(
       params.push(idsLote);
       condicoes.push(`l.id_lote = ANY($${params.length}::int[])`);
     }
-    if (typeof id_loteamento === "number") {
-      params.push(id_loteamento);
-      condicoes.push(`lo.id_loteamento = $${params.length}`);
+    if (idsLoteamento.length > 0) {
+      params.push(idsLoteamento);
+      condicoes.push(`lo.id_loteamento = ANY($${params.length}::int[])`);
     }
     if (somente_atrasadas === "true") {
       condicoes.push("p.vencimento < CURRENT_DATE");

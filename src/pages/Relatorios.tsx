@@ -14,6 +14,8 @@ import { FileText, Download, BarChart3, DollarSign, Users, Calendar, Printer, Tr
 import { useLicenseFeatures } from "@/hooks/useLicenseFeatures";
 import { formatDateBR } from "@/lib/date-br";
 import { LoteamentoCombobox } from "@/components/ui/loteamento-combobox";
+import { LoteamentoMultiCombobox } from "@/components/ui/loteamento-multi-combobox";
+import { LoteMultiCombobox } from "@/components/ui/lote-multi-combobox";
 import { useSearchParams } from "react-router-dom";
 import { AgingReport } from "@/components/financeiro/AgingReport";
 
@@ -235,6 +237,7 @@ const DIVIDAS_LOTE_VAZIO: DividasPorLoteResposta = {
 
 interface LoteOpcao {
   id_lote: number;
+  id_loteamento?: number | null;
   quadra: string;
   lote: string;
   loteamento?: string | null;
@@ -443,6 +446,8 @@ const Relatorios = () => {
   const [hasSearchedPosicaoCliente, setHasSearchedPosicaoCliente] = useState(() => selectedReport === "posicao-cliente");
   const [hasSearchedDividasLote, setHasSearchedDividasLote] = useState(() => selectedReport === "dividas-lote");
   // Lotes marcados no filtro; vazio = todos.
+  const [loteamentosSelecionadosInput, setLoteamentosSelecionadosInput] = useState<number[]>([]);
+  const [loteamentosSelecionados, setLoteamentosSelecionados] = useState<number[]>([]);
   const [lotesSelecionadosInput, setLotesSelecionadosInput] = useState<number[]>([]);
   const [lotesSelecionados, setLotesSelecionados] = useState<number[]>([]);
   const [soAtrasadasLoteInput, setSoAtrasadasLoteInput] = useState(false);
@@ -598,11 +603,11 @@ const Relatorios = () => {
 
   const { data: dividasLoteData = DIVIDAS_LOTE_VAZIO, isLoading: loadingDividasLote } =
     useQuery<DividasPorLoteResposta>({
-      queryKey: ["relatorios", "dividas-por-lote", lotesSelecionados, loteamentoId, soAtrasadasLote],
+      queryKey: ["relatorios", "dividas-por-lote", lotesSelecionados, loteamentosSelecionados, soAtrasadasLote],
       queryFn: async () => {
         const params = new URLSearchParams();
         lotesSelecionados.forEach((id) => params.append("id_lote", String(id)));
-        if (loteamentoId !== "all") params.set("id_loteamento", loteamentoId);
+        loteamentosSelecionados.forEach((id) => params.append("id_loteamento", String(id)));
         if (soAtrasadasLote) params.set("somente_atrasadas", "true");
 
         const response = await fetch(`/api/relatorios/dividas-por-lote?${params.toString()}`, {
@@ -840,6 +845,23 @@ const Relatorios = () => {
     (currentPageEntradas - 1) * entradasPageSize,
     currentPageEntradas * entradasPageSize,
   );
+
+  // Lotes oferecidos no filtro: so os dos loteamentos marcados (vazio = todos).
+  const lotesFiltradosPorLoteamento = (() => {
+    const base =
+      loteamentosSelecionadosInput.length === 0
+        ? lotesDisponiveis
+        : lotesDisponiveis.filter(
+            (l) => l.id_loteamento != null && loteamentosSelecionadosInput.includes(l.id_loteamento),
+          );
+    // /api/lotes devolve o id do loteamento, não o nome. Sem ele, "Q.01 - L.13"
+    // sozinho não diz de qual loteamento é quando há vários.
+    const nomePorId = new Map(loteamentosData.map((lo) => [lo.id_loteamento, lo.nome]));
+    return base.map((l) => ({
+      ...l,
+      loteamento: l.id_loteamento != null ? nomePorId.get(l.id_loteamento) ?? null : null,
+    }));
+  })();
 
   const posicaoClientePageSize = 50;
   const posicaoClienteItens = posicaoClienteData.itens;
@@ -1087,7 +1109,10 @@ const Relatorios = () => {
                     </SelectContent>
                   </Select>
                 )}
-                {selectedReport !== "juros" && selectedReport !== "clientes-loteamento" && selectedReport !== "aging" && (
+                {selectedReport !== "juros" && selectedReport !== "clientes-loteamento" && selectedReport !== "aging" &&
+                  /* Dividas por lote olha a posicao de hoje; periodo nao se aplica e
+                     um filtro que nao faz nada so confunde. */
+                  selectedReport !== "dividas-lote" && (
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       className="w-full sm:w-[120px]"
@@ -1132,25 +1157,30 @@ const Relatorios = () => {
                 )}
                 {selectedReport === "dividas-lote" && (
                   <>
-                    <Select
-                      value={lotesSelecionadosInput.length === 1 ? String(lotesSelecionadosInput[0]) : "all"}
-                      onValueChange={(v) =>
-                        setLotesSelecionadosInput(v === "all" ? [] : [Number(v)])
-                      }
-                    >
-                      <SelectTrigger className="w-full sm:w-[220px]">
-                        <SelectValue placeholder="Todos os lotes" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="all">Todos os lotes</SelectItem>
-                        {lotesDisponiveis.map((l) => (
-                          <SelectItem key={l.id_lote} value={String(l.id_lote)}>
-                            Q.{l.quadra} - L.{l.lote}
-                            {l.loteamento ? ` · ${l.loteamento}` : ""}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
+                    <LoteamentoMultiCombobox
+                      loteamentos={loteamentosData}
+                      value={loteamentosSelecionadosInput}
+                      onValueChange={(ids) => {
+                        setLoteamentosSelecionadosInput(ids);
+                        // Lotes marcados que nao pertencem mais aos loteamentos
+                        // escolhidos sairiam do resultado sem explicacao.
+                        setLotesSelecionadosInput((atuais) =>
+                          ids.length === 0
+                            ? atuais
+                            : atuais.filter((idLote) => {
+                                const lote = lotesDisponiveis.find((l) => l.id_lote === idLote);
+                                return lote?.id_loteamento != null && ids.includes(lote.id_loteamento);
+                              }),
+                        );
+                      }}
+                      className="w-full sm:w-[220px]"
+                    />
+                    <LoteMultiCombobox
+                      lotes={lotesFiltradosPorLoteamento}
+                      value={lotesSelecionadosInput}
+                      onValueChange={setLotesSelecionadosInput}
+                      className="w-full sm:w-[220px]"
+                    />
                     <Button
                       type="button"
                       variant={soAtrasadasLoteInput ? "default" : "outline"}
@@ -1161,123 +1191,6 @@ const Relatorios = () => {
                     </Button>
                   </>
                 )}
-                {selectedReport === "dividas-lote" && (
-              <div className="glass-card rounded-lg overflow-hidden">
-                <div className="p-5 border-b border-border">
-                  <h2 className="font-semibold">Dívidas por Lote</h2>
-                  <p className="text-xs text-muted-foreground mt-1">
-                    Parcelas em aberto agrupadas por lote. O valor corrigido aplica os encargos
-                    configurados: multa de {dividasLoteData.config.multa_percentual}% e juros de{" "}
-                    {dividasLoteData.config.juros_tipo === "valor"
-                      ? `${formatCurrency(dividasLoteData.config.juros_valor_dia)} ao dia`
-                      : `${dividasLoteData.config.juros_percentual_dia}% ao dia`}
-                    {dividasLoteData.config.carencia_dias > 0
-                      ? `, após ${dividasLoteData.config.carencia_dias} dia(s) de carência`
-                      : ""}
-                    .
-                  </p>
-                </div>
-
-                {!loadingDividasLote && dividasLoteData.itens.length > 0 && (
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-border border-b border-border">
-                    <div className="bg-card p-4">
-                      <div className="text-xs text-muted-foreground">Lotes</div>
-                      <div className="text-lg font-bold mt-0.5">{dividasLoteData.totais.qtdLotes}</div>
-                      <div className="text-[11px] text-muted-foreground mt-0.5">
-                        {dividasLoteData.totais.parcelas} parcela(s) em aberto
-                      </div>
-                    </div>
-                    <div className="bg-card p-4">
-                      <div className="text-xs text-muted-foreground">Dívida (valor original)</div>
-                      <div className="text-lg font-bold mt-0.5">
-                        {formatCurrency(dividasLoteData.totais.valorOriginal)}
-                      </div>
-                    </div>
-                    <div className="bg-card p-4">
-                      <div className="text-xs text-muted-foreground">Encargos</div>
-                      <div className="text-lg font-bold mt-0.5 text-destructive">
-                        {formatCurrency(dividasLoteData.totais.encargos)}
-                      </div>
-                      <div className="text-[11px] text-muted-foreground mt-0.5">
-                        multa {formatCurrency(dividasLoteData.totais.multa)} · juros{" "}
-                        {formatCurrency(dividasLoteData.totais.juros)}
-                      </div>
-                    </div>
-                    <div className="bg-card p-4">
-                      <div className="text-xs text-muted-foreground">Dívida corrigida</div>
-                      <div className="text-lg font-bold mt-0.5 text-warning">
-                        {formatCurrency(dividasLoteData.totais.valorCorrigido)}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {loadingDividasLote ? (
-                  <div className="p-5 text-sm text-muted-foreground">Carregando dados...</div>
-                ) : dividasLoteData.itens.length === 0 ? (
-                  <div className="p-5 text-sm text-muted-foreground">
-                    Nenhum lote com dívida em aberto para o filtro escolhido.
-                  </div>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-b border-border bg-muted/50">
-                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Loteamento</th>
-                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Lote</th>
-                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Cliente</th>
-                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Parcelas</th>
-                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Valor original</th>
-                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Encargos</th>
-                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Valor corrigido</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-border">
-                        {dividasLoteData.itens.map((row) => (
-                          <tr key={row.id_lote} className="hover:bg-muted/30 transition-colors">
-                            <td className="px-5 py-3 text-muted-foreground">{row.loteamento}</td>
-                            <td className="px-5 py-3 font-medium">{row.loteLabel}</td>
-                            <td className="px-5 py-3">{row.cliente}</td>
-                            <td className="px-5 py-3 text-right text-muted-foreground">
-                              {row.parcelasAtrasadas > 0 ? (
-                                <span className="text-destructive font-medium">
-                                  {row.parcelasAtrasadas}
-                                </span>
-                              ) : (
-                                0
-                              )}
-                              /{row.parcelas}
-                            </td>
-                            <td className="px-5 py-3 text-right">{formatCurrency(row.valorOriginal)}</td>
-                            <td className="px-5 py-3 text-right text-destructive">
-                              {formatCurrency(row.encargos)}
-                            </td>
-                            <td className="px-5 py-3 text-right font-bold text-warning">
-                              {formatCurrency(row.valorCorrigido)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr className="border-t-2 border-border bg-muted/50 font-bold">
-                          <td className="px-5 py-3" colSpan={4}>Total geral</td>
-                          <td className="px-5 py-3 text-right">
-                            {formatCurrency(dividasLoteData.totais.valorOriginal)}
-                          </td>
-                          <td className="px-5 py-3 text-right text-destructive">
-                            {formatCurrency(dividasLoteData.totais.encargos)}
-                          </td>
-                          <td className="px-5 py-3 text-right text-warning">
-                            {formatCurrency(dividasLoteData.totais.valorCorrigido)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                )}
-              </div>
-            )}
-
             {selectedReport === "posicao-cliente" && (
                   <>
                     <Input
@@ -1369,6 +1282,7 @@ const Relatorios = () => {
                       setHasSearchedDreMensal(true);
                     }
                     if (selectedReport === "dividas-lote") {
+                      setLoteamentosSelecionados(loteamentosSelecionadosInput);
                       setLotesSelecionados(lotesSelecionadosInput);
                       setSoAtrasadasLote(soAtrasadasLoteInput);
                       setHasSearchedDividasLote(true);
@@ -1776,6 +1690,123 @@ const Relatorios = () => {
                   )}
                 </div>
               )}
+
+            {selectedReport === "dividas-lote" && (
+              <div className="glass-card rounded-lg overflow-hidden">
+                <div className="p-5 border-b border-border">
+                  <h2 className="font-semibold">Dívidas por Lote</h2>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Parcelas em aberto agrupadas por lote. O valor corrigido aplica os encargos
+                    configurados: multa de {dividasLoteData.config.multa_percentual}% e juros de{" "}
+                    {dividasLoteData.config.juros_tipo === "valor"
+                      ? `${formatCurrency(dividasLoteData.config.juros_valor_dia)} ao dia`
+                      : `${dividasLoteData.config.juros_percentual_dia}% ao dia`}
+                    {dividasLoteData.config.carencia_dias > 0
+                      ? `, após ${dividasLoteData.config.carencia_dias} dia(s) de carência`
+                      : ""}
+                    .
+                  </p>
+                </div>
+
+                {!loadingDividasLote && dividasLoteData.itens.length > 0 && (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-border border-b border-border">
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Lotes</div>
+                      <div className="text-lg font-bold mt-0.5">{dividasLoteData.totais.qtdLotes}</div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {dividasLoteData.totais.parcelas} parcela(s) em aberto
+                      </div>
+                    </div>
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Dívida (valor original)</div>
+                      <div className="text-lg font-bold mt-0.5">
+                        {formatCurrency(dividasLoteData.totais.valorOriginal)}
+                      </div>
+                    </div>
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Encargos</div>
+                      <div className="text-lg font-bold mt-0.5 text-destructive">
+                        {formatCurrency(dividasLoteData.totais.encargos)}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        multa {formatCurrency(dividasLoteData.totais.multa)} · juros{" "}
+                        {formatCurrency(dividasLoteData.totais.juros)}
+                      </div>
+                    </div>
+                    <div className="bg-card p-4">
+                      <div className="text-xs text-muted-foreground">Dívida corrigida</div>
+                      <div className="text-lg font-bold mt-0.5 text-warning">
+                        {formatCurrency(dividasLoteData.totais.valorCorrigido)}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {loadingDividasLote ? (
+                  <div className="p-5 text-sm text-muted-foreground">Carregando dados...</div>
+                ) : dividasLoteData.itens.length === 0 ? (
+                  <div className="p-5 text-sm text-muted-foreground">
+                    Nenhum lote com dívida em aberto para o filtro escolhido.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-b border-border bg-muted/50">
+                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Loteamento</th>
+                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Lote</th>
+                          <th className="text-left px-5 py-3 font-medium text-muted-foreground">Cliente</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Parcelas</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Valor original</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Encargos</th>
+                          <th className="text-right px-5 py-3 font-medium text-muted-foreground">Valor corrigido</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border">
+                        {dividasLoteData.itens.map((row) => (
+                          <tr key={row.id_lote} className="hover:bg-muted/30 transition-colors">
+                            <td className="px-5 py-3 text-muted-foreground">{row.loteamento}</td>
+                            <td className="px-5 py-3 font-medium">{row.loteLabel}</td>
+                            <td className="px-5 py-3">{row.cliente}</td>
+                            <td className="px-5 py-3 text-right text-muted-foreground">
+                              {row.parcelasAtrasadas > 0 ? (
+                                <span className="text-destructive font-medium">
+                                  {row.parcelasAtrasadas}
+                                </span>
+                              ) : (
+                                0
+                              )}
+                              /{row.parcelas}
+                            </td>
+                            <td className="px-5 py-3 text-right">{formatCurrency(row.valorOriginal)}</td>
+                            <td className="px-5 py-3 text-right text-destructive">
+                              {formatCurrency(row.encargos)}
+                            </td>
+                            <td className="px-5 py-3 text-right font-bold text-warning">
+                              {formatCurrency(row.valorCorrigido)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t-2 border-border bg-muted/50 font-bold">
+                          <td className="px-5 py-3" colSpan={4}>Total geral</td>
+                          <td className="px-5 py-3 text-right">
+                            {formatCurrency(dividasLoteData.totais.valorOriginal)}
+                          </td>
+                          <td className="px-5 py-3 text-right text-destructive">
+                            {formatCurrency(dividasLoteData.totais.encargos)}
+                          </td>
+                          <td className="px-5 py-3 text-right text-warning">
+                            {formatCurrency(dividasLoteData.totais.valorCorrigido)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
 
             {selectedReport === "posicao-cliente" && (
               <div className="glass-card rounded-lg overflow-hidden">
